@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NDD-Epi Gene Dashboard</title>
+<meta name="description" content="Browse DNV-enriched NDD genes by variant type, 3D missense clustering and epilepsy association.">
+<style>
+:root{color-scheme:light dark;--color-fg:#1b1b1b;--color-fg-muted:#5f5f5f;--color-bg:#fff;--color-panel:#fafaf8;--color-border-line:#e2e2de;--color-warn:#d99a00;--color-bad:#b3261e;
+--font-anthropic-sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--font-anthropic-serif:Georgia,"Times New Roman",serif;
+--cds-font-size-caption:12.5px;--cds-font-size-body:14px;--cds-font-size-heading:17px;--cds-font-size-title:30px;--cds-font-weight-medium:600;
+--cds-gap-xs:4px;--cds-gap-sm:8px;--cds-gap-md:12px;--cds-gap-lg:20px;--cds-pad-xs:4px;--cds-pad-sm:8px;--cds-pad-md:12px;--cds-pad-lg:16px;--cds-radius:8px;
+--cds-chart-muted:#b5b5b0;--cds-chart-axis:#cfcfca;--cds-chart-reference:#9a9a95;--cds-text-secondary:#5f5f5f;--cds-surface-popover:#fff;--cds-border:#d8d8d3;--cds-shadow-popover:0 2px 10px rgba(0,0,0,.12)}
+@media (prefers-color-scheme:dark){:root{--color-fg:#ececea;--color-fg-muted:#a3a3a0;--color-bg:#161616;--color-panel:#1f1f1e;--color-border-line:#363634;--cds-chart-muted:#6d6d6a;--cds-chart-axis:#4a4a47;--cds-chart-reference:#7d7d79;--cds-text-secondary:#a3a3a0;--cds-surface-popover:#262625;--cds-border:#40403d}}
+body{margin:0;background:var(--color-bg);color:var(--color-fg)}
+.ne-page{max-width:1240px;margin:0 auto;padding:24px max(4vw,16px) 48px}
+.ne-title{margin:0;font-family:var(--font-anthropic-serif);font-weight:400;font-size:34px}
+.dash-skeleton{min-height:1em;background:color-mix(in srgb,var(--color-fg) 6%,transparent);border-radius:4px;color:transparent}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script>
+// Minimal stand-in for the claude.ai dashboard runtime: loads the JSON files beside the page and runs the drawings.
+window.dash = (() => {
+  const store = {}, calcs = {}, draws = {}, onDataFns = [];
+  const files = { genes: 'genes.json', columns: 'columns.json', baselines: 'baselines.json' };
+  function data(id) {
+    if (calcs[id]) { const ins = calcs[id].inputs.map((i) => data(i)); if (ins.some((x) => x.status !== 'ok')) return { status: ins.some((x) => x.status === 'error') ? 'error' : 'loading', data: null }; return { status: 'ok', data: calcs[id].fn(...ins.map((x) => x.data)) }; }
+    return store[id] || { status: 'loading', data: [] };
+  }
+  function run(name) { document.querySelectorAll('[data-draw="' + name + '"]').forEach((el) => { if (el.closest('[hidden]')) return; try { draws[name](el); if (name === 'gene' && window.neAfterGene) window.neAfterGene(el); } catch (e) { console.error(name, e); } }); }
+  function all() { onDataFns.forEach((f) => f()); Object.keys(draws).forEach(run); }
+  async function load() {
+    await Promise.all(Object.entries(files).map(async ([id, f]) => {
+      try { const r = await fetch(f); if (!r.ok) throw new Error(r.status); const j = await r.json(); store[id] = { status: 'ok', data: j.rows || j }; }
+      catch (e) { store[id] = { status: 'error', data: [], message: String(e) }; }
+    }));
+    all();
+  }
+  let t; window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { run('volcano'); }, 150); });
+  window.addEventListener('hashchange', () => { const g = decodeURIComponent(location.hash.slice(1)); if (g && window.neOpenGene && (store.genes?.data || []).some((r) => r.Gene === g)) window.neOpenGene(g); });
+  return { colors: ['#c8326b', '#2a6fdb', '#d98e04'], data, draw: (n, fn) => { if (fn) draws[n] = fn; else run(n); }, calc: (id, o) => { calcs[id] = o; }, onData: (f) => onDataFns.push(f),
+    setLink: (g) => { history.replaceState(null, '', '#' + encodeURIComponent(g)); }, _load: load };
+})();
+</script>
+</head><body><main class="ne-page">
+<style>
+.ne { display: grid; gap: var(--cds-gap-lg); font-family: var(--font-anthropic-sans); color: var(--color-fg); min-width: 0; }
+.ne * { box-sizing: border-box; }
+.ne-beta { margin: 0; padding: var(--cds-pad-xs) var(--cds-pad-sm); border-left: 3px solid var(--color-warn); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-lede { margin: 0; font-size: var(--cds-font-size-heading); line-height: 1.45; max-width: 72ch; }
+.ne-lede b { font-weight: var(--cds-font-weight-medium); font-variant-numeric: tabular-nums; }
+.ne-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--cds-gap-md); }
+.ne-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+.ne-kpi h3 { margin: 0 0 var(--cds-gap-xs); font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); }
+.ne-big { display: block; font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ne-kpi p { margin: var(--cds-gap-xs) 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.4; }
+.ne-kpi p b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); font-variant-numeric: tabular-nums; }
+.ne-h { margin: 0; font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
+.ne-sub { margin: var(--cds-gap-xs) 0 var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); max-width: 90ch; line-height: 1.45; }
+.ne-legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-xs) var(--cds-gap-md); margin: 0 0 var(--cds-gap-sm); padding: 0; list-style: none; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.ne-sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.ne-sw-epi { background: var(--ne-c0); }
+.ne-sw-epi-nom { border: 2px solid var(--ne-c0); }
+.ne-sw-only { background: var(--ne-c1); }
+.ne-sw-only-nom { border: 2px solid var(--ne-c1); }
+.ne-sw-none { background: var(--cds-chart-muted); width: 7px; height: 7px; }
+.ne-chart { position: relative; min-height: 300px; }
+.ne-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--cds-gap-md); }
+.ne-panel { min-width: 0; }
+.ne-panel-title { margin: 0 0 2px; font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); }
+.ne-chart svg { display: block; overflow: visible; }
+.ne-chart .tick text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); font-family: var(--font-anthropic-sans); }
+.ne-chart .tick line, .ne-chart .domain { stroke: var(--cds-chart-axis); }
+.ne-chart .ne-axis-label { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.ne-chart .ne-pt-label { fill: var(--color-fg); font-size: 11px; pointer-events: none; }
+.ne-chart circle { cursor: pointer; }
+.ne-tip { position: absolute; z-index: 5; pointer-events: none; max-width: 260px; padding: var(--cds-pad-sm); background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); font-size: var(--cds-font-size-caption); line-height: 1.45; }
+.ne-tip strong { display: block; font-size: var(--cds-font-size-body); }
+.ne-tip span { display: block; color: var(--cds-text-secondary); }
+.ne-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--cds-gap-sm) var(--cds-gap-md); align-items: end; }
+.ne-field { display: grid; gap: 4px; min-width: 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-field .dash-select, .ne-input { width: 100%; min-width: 0; }
+.ne-input { font: inherit; font-size: var(--cds-font-size-body); color: var(--color-fg); background-color: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 6px 10px; }
+.ne-wide { grid-column: span 2; }
+.ne-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--cds-font-size-caption); color: var(--color-fg); }
+.ne-groups { margin: var(--cds-gap-md) 0 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: var(--cds-gap-xs) var(--cds-gap-md); }
+.ne-groups legend { padding: 0; margin-bottom: var(--cds-gap-xs); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); width: 100%; }
+.ne-btn { font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 5px 12px; cursor: pointer; }
+.ne-btn:disabled { opacity: .4; cursor: default; }
+.ne-count { margin: 0 0 var(--cds-gap-sm); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-scroll { overflow-x: auto; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); }
+.ne-table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+.ne-table th, .ne-table td { padding: 6px 10px; border-bottom: 1px solid var(--color-border-line); text-align: left; vertical-align: top; white-space: nowrap; background: var(--color-panel); }
+.ne-table th { font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); white-space: normal; min-width: 7ch; max-width: 16ch; vertical-align: bottom; }
+.ne-table th:first-child, .ne-table td:first-child { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--color-border-line); }
+.ne-table th.ne-g { border-top: 3px solid var(--ne-c0); }
+.ne-table .ne-num { text-align: right; }
+.ne-table td.ne-long { white-space: normal; min-width: 26ch; max-width: 44ch; }
+.ne-table td.ne-long > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ne-table tbody tr:hover td { background: color-mix(in srgb, var(--color-panel) 92%, var(--color-fg)); }
+.ne-sortbtn { all: unset; cursor: pointer; display: block; }
+.ne-sortbtn:focus-visible { outline: 2px solid var(--ne-c0); }
+.ne-genebtn { all: unset; cursor: pointer; font-weight: var(--cds-font-weight-medium); color: var(--color-fg); text-decoration: underline; text-decoration-color: var(--color-border-line); text-underline-offset: 3px; }
+.ne-genebtn:hover, .ne-genebtn:focus-visible { text-decoration-color: var(--ne-c0); }
+.ne-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: var(--cds-font-size-caption); line-height: 1.5; white-space: normal; background: color-mix(in srgb, var(--cds-chart-muted) 22%, transparent); }
+.ne-chip[data-l="epi"] { background: var(--ne-c0); color: var(--color-bg); }
+.ne-chip[data-l="epi-nom"] { background: color-mix(in srgb, var(--ne-c0) 22%, transparent); }
+.ne-chip[data-l="only"] { background: var(--ne-c1); color: var(--color-bg); }
+.ne-chip[data-l="only-nom"] { background: color-mix(in srgb, var(--ne-c1) 22%, transparent); }
+.ne-chip[data-l="na"] { background: transparent; border: 1px solid var(--color-border-line); color: var(--color-fg-muted); }
+.ne-pager { display: flex; align-items: center; gap: var(--cds-gap-sm); margin-top: var(--cds-gap-sm); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); flex-wrap: wrap; }
+.ne-gene-head { display: flex; justify-content: space-between; align-items: start; gap: var(--cds-gap-md); }
+.ne-gene-name { margin: 0; font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); }
+.ne-gene-label { margin: var(--cds-gap-xs) 0 var(--cds-gap-sm); font-size: var(--cds-font-size-body); }
+.ne-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--cds-gap-md); }
+.ne-base { margin: 0 0 var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-base b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); }
+.ne-grps { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: var(--cds-gap-md); align-items: start; }
+.ne-grp { min-width: 0; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); overflow-x: auto; }
+.ne-grp > h4 { margin: 0; padding: var(--cds-pad-sm) var(--cds-pad-md); font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); border-bottom: 1px solid var(--color-border-line); }
+.ne-kv { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+.ne-kv th, .ne-kv td { padding: 5px var(--cds-pad-md); border-bottom: 1px solid var(--color-border-line); text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.ne-kv tr:last-child th, .ne-kv tr:last-child td { border-bottom: 0; }
+.ne-kv tbody th { width: 34%; font-weight: 400; color: var(--color-fg-muted); }
+.ne-kv thead th { font-weight: var(--cds-font-weight-medium); color: var(--color-fg); }
+.ne-about { font-size: var(--cds-font-size-caption); line-height: 1.55; color: var(--color-fg); }
+.ne-about summary { cursor: pointer; font-weight: var(--cds-font-weight-medium); font-size: var(--cds-font-size-body); }
+.ne-about h4 { margin: var(--cds-gap-md) 0 var(--cds-gap-xs); font-size: var(--cds-font-size-caption); }
+.ne-about ol, .ne-about ul { margin: 0; padding-left: 1.3em; }
+.ne-about dl { margin: 0; display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); gap: 4px var(--cds-gap-md); }
+.ne-about dt { color: var(--color-fg-muted); }
+.ne-about dd { margin: 0; }
+.ne-err { margin: 0; color: var(--color-bad); font-size: var(--cds-font-size-caption); }
+@media (max-width: 560px) { .ne-wide { grid-column: auto; } .ne-about dl { grid-template-columns: 1fr; } .ne-about dd { margin-bottom: 6px; } }
+</style>
+
+<div class="ne">
+  <h1 class="ne-title">NDD-Epi Gene Dashboard</h1>
+  <p class="ne-beta" id="ne-beta">Draft v0.3 of the NDD-Epi mechanism resource: de novo variants in neurodevelopmental disorders with and without epilepsy. Research use only, not for clinical decisions.</p>
+
+  <p class="ne-lede" id="ne-lede">Missense DNVs are more frequent in NDD with epilepsy than in NDD without it for <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-Epi">—</b> genes, and PTVs for <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-Epi">—</b> (cohort-stratified test, FDR &lt; 5%). The reverse holds for <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-only">—</b> missense and <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-only">—</b> PTV genes. Most genes have too few carriers of a given variant type to tell.</p>
+
+  <div class="ne-kpis" id="ne-kpis">
+    <div class="ne-card ne-kpi" id="ne-kpi-genes">
+      <h3>DNV-enriched NDD genes</h3>
+      <b class="ne-big dash-skeleton" data-draw="val" data-source="gene_count" data-fmt="int">—</b>
+      <p><b data-draw="val" class="dash-skeleton" data-source="enriched_counts" data-field="Genes" data-where="DNV-enriched=Both">—</b> also enriched in NDD-Epi; <b data-draw="val" class="dash-skeleton" data-source="enriched_counts" data-field="Genes" data-where="DNV-enriched=NDD-Epi">—</b> only in NDD-Epi</p>
+    </div>
+    <div class="ne-card ne-kpi" id="ne-kpi-missense">
+      <h3>Missense: more frequent in NDD-Epi</h3>
+      <b class="ne-big dash-skeleton" data-draw="val" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-Epi">—</b>
+      <p>genes at FDR &lt; 5%; <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-Epi (nominally)">—</b> more nominally. NDD-only: <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-only">—</b>, nominally <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=Missense&amp;Label=NDD-only (nominally)">—</b></p>
+    </div>
+    <div class="ne-card ne-kpi" id="ne-kpi-ptv">
+      <h3>PTV: more frequent in NDD-Epi</h3>
+      <b class="ne-big dash-skeleton" data-draw="val" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-Epi">—</b>
+      <p>genes at FDR &lt; 5%; <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-Epi (nominally)">—</b> more nominally. NDD-only: <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-only">—</b>, nominally <b data-draw="val" class="dash-skeleton" data-source="row_counts" data-field="Rows" data-where="Variant type=PTV&amp;Label=NDD-only (nominally)">—</b></p>
+    </div>
+    <div class="ne-card ne-kpi" id="ne-kpi-clusters">
+      <h3>Significant 3D missense clusters</h3>
+      <b class="ne-big dash-skeleton" data-draw="val" data-source="cluster_counts" data-field="Genes" data-where="Result=TRUE">—</b>
+      <p>genes at FWER &lt; 5%, <b data-draw="val" class="dash-skeleton" data-source="cluster_counts" data-field="Genes" data-where="Result=Cluster class: NDD-Epi cluster">—</b> of them with cluster epilepsy above baseline (FDR &lt; 5%); <b data-draw="val" class="dash-skeleton" data-source="cluster_counts" data-field="Genes" data-where="Result=TRUE (nominally)">—</b> more at FDR &lt; 5% only</p>
+    </div>
+  </div>
+
+  <section class="ne-card" id="ne-volcano-card">
+    <h2 class="ne-h">Epilepsy shift per gene and variant type</h2>
+    <p class="ne-sub">Odds ratio of carrying a DNV of this type in NDD-Epi vs NDD-only (exact Cochran-Mantel-Haenszel test, stratified by cohort) against its P value, for gene rows with at least 10 carriers in the six comparable cohorts. Points outside the current filters are faded; odds ratios of 0 or infinity sit at the plot edges. Click a point to open the gene.</p>
+    <ul class="ne-legend">
+      <li><span class="ne-sw ne-sw-epi"></span>NDD-Epi (FDR &lt; 5%)</li>
+      <li><span class="ne-sw ne-sw-epi-nom"></span>NDD-Epi (nominally)</li>
+      <li><span class="ne-sw ne-sw-only"></span>NDD-only (FDR &lt; 5%)</li>
+      <li><span class="ne-sw ne-sw-only-nom"></span>NDD-only (nominally)</li>
+      <li><span class="ne-sw ne-sw-none"></span>No epilepsy shift</li>
+    </ul>
+    <div class="ne-chart dash-skeleton" id="ne-volcano" data-draw="volcano" data-source="genes"></div>
+  </section>
+
+  <section class="ne-card" id="ne-filters">
+    <h2 class="ne-h">Find genes</h2>
+    <p class="ne-sub">Filters apply to the table and fade the chart. Tick column groups to add the Excel's other columns to the table; open a gene for all of them at once.</p>
+    <div class="ne-filters">
+      <label class="ne-field ne-wide">Gene symbol, or a list (SCN2A, KCNQ2, STXBP1)
+        <input class="ne-input" id="ne-q" type="search" autocomplete="off" spellcheck="false" placeholder="Start typing a gene">
+      </label>
+      <label class="ne-field">Variant type
+        <select class="dash-select" id="ne-vt">
+          <option value="">Missense and PTV</option>
+          <option value="Missense">Missense</option>
+          <option value="PTV">PTV</option>
+        </select>
+      </label>
+      <label class="ne-field">Summary label
+        <select class="dash-select" id="ne-lab">
+          <option value="">All labels</option>
+          <option value="NDD-Epi">NDD-Epi</option>
+          <option value="NDD-Epi (nominally)">NDD-Epi (nominally)</option>
+          <option value="NDD-only">NDD-only</option>
+          <option value="NDD-only (nominally)">NDD-only (nominally)</option>
+          <option value="No epilepsy shift">No epilepsy shift</option>
+          <option value="Undetermined (&lt;10 carriers)">Undetermined (&lt;10 carriers)</option>
+          <option value="No carriers">No carriers</option>
+        </select>
+      </label>
+      <label class="ne-field">DNV-enriched in
+        <select class="dash-select" id="ne-enr">
+          <option value="">Any</option>
+          <option value="Both">Both NDD and NDD-Epi</option>
+          <option value="NDD cohort">NDD cohort only</option>
+          <option value="NDD-Epi">NDD-Epi only</option>
+        </select>
+      </label>
+      <label class="ne-field">3D missense cluster (gene)
+        <select class="dash-select" id="ne-cl">
+          <option value="">Any</option>
+          <option value="TRUE">TRUE (FWER &lt; 5%)</option>
+          <option value="TRUE (nominally)">TRUE (nominally)</option>
+          <option value="FALSE">FALSE</option>
+          <option value="Not tested">Not tested</option>
+        </select>
+      </label>
+      <label class="ne-field">Curated epilepsy gene
+        <select class="dash-select" id="ne-cur">
+          <option value="">Any</option>
+          <option value="yes">Yes (G4E or PanelApp Green)</option>
+          <option value="no">No</option>
+        </select>
+      </label>
+      <label class="ne-check"><input type="checkbox" id="ne-min10"> Hide rows with fewer than 10 carriers</label>
+      <div><button class="ne-btn" type="button" id="ne-reset">Reset filters</button></div>
+    </div>
+    <fieldset class="ne-groups" id="ne-groups">
+      <legend>Extra column groups in the table</legend>
+      <label class="ne-check"><input type="checkbox" value="Variant type"> Variant-type statistics</label>
+      <label class="ne-check"><input type="checkbox" value="Gene-level epilepsy"> Gene-level epilepsy</label>
+      <label class="ne-check"><input type="checkbox" value="All classes"> All classes</label>
+      <label class="ne-check"><input type="checkbox" value="3D cluster (missense rows)"> 3D cluster</label>
+      <label class="ne-check"><input type="checkbox" value="DeNovoWEST"> DeNovoWEST</label>
+      <label class="ne-check"><input type="checkbox" value="Curation"> Curation</label>
+      <label class="ne-check"><input type="checkbox" value="Gene attributes"> Gene attributes</label>
+      <label class="ne-check"><input type="checkbox" value="Literature (gene)"> Literature</label>
+    </fieldset>
+  </section>
+
+  <section class="ne-card" id="ne-gene" hidden>
+    <div class="ne-gene-head">
+      <p class="ne-sub" style="margin:0">Gene card: every column of the table for both variant types</p>
+      <button class="ne-btn" type="button" id="ne-gene-close">Close</button>
+    </div>
+    <p class="ne-base">Epilepsy baselines: <b data-draw="val" class="dash-skeleton" data-source="baselines" data-field="Epilepsy baseline" data-where="Cohort set=All cohorts" data-fmt="pct">—</b> of all carriers (all cohorts, used for the epilepsy %), <b data-draw="val" class="dash-skeleton" data-source="baselines" data-field="Epilepsy baseline" data-where="Cohort set=6 comparable cohorts" data-fmt="pct">—</b> in the six comparable cohorts (used for the tests).</p>
+    <div data-draw="gene" data-source="genes"></div>
+  </section>
+
+  <section class="ne-card" id="ne-table">
+    <h2 class="ne-h">Gene table</h2>
+    <p class="ne-sub">One row per gene and variant type, as in the Excel. Click a column name to sort, a gene to open its card.</p>
+    <div class="dash-skeleton" data-draw="table" data-source="genes" style="min-height:240px"></div>
+  </section>
+
+  <details class="ne-card ne-about" id="ne-about">
+    <summary>How to read the labels, and caveats</summary>
+    <h4>Summary label, per gene and variant type (applied in this order)</h4>
+    <ol type="a">
+      <li>No carriers of this variant type in the six comparable cohorts: No carriers.</li>
+      <li>Carrier frequency differs between NDD-Epi and NDD-only at BH-FDR &lt; 5% (per variant type): NDD-Epi or NDD-only, by the direction of the odds ratio.</li>
+      <li>Fewer than 10 carriers of this variant type: Undetermined. Nominal results are not used below this count, because a single carrier from an autism-ascertained cohort can reach P &lt; 0.05.</li>
+      <li>P &lt; 0.05 with FDR ≥ 5%: NDD-Epi (nominally) or NDD-only (nominally).</li>
+      <li>Otherwise No epilepsy shift: absence of evidence, not evidence of absence.</li>
+    </ol>
+    <p>Missense rows add the 3D cluster result: an NDD-Epi or NDD-only cluster when the epilepsy proportion inside the FWER-significant neighbourhood differs from the all-cohort baseline (two-sided binomial test, BH-FDR &lt; 5% across clusters). For nominal neighbourhoods the epilepsy counts are not yet available.</p>
+    <h4>Caveats</h4>
+    <ul>
+      <li>Labels describe evidence in these cohorts, not a gene's established phenotype: some established epilepsy genes show no shift relative to other NDD genes here (age at assessment, autism-ascertained cohorts).</li>
+      <li>PTV rows are mostly No carriers or Undetermined in genes that act through missense variants; a missing PTV signal is not evidence that PTVs do not cause epilepsy.</li>
+      <li>Epilepsy percentages pool cohorts with very different epilepsy rates and are descriptive only; the odds ratios, P values and labels are cohort-stratified.</li>
+      <li>Nominal labels are uncorrected: with several hundred tests per variant type, many are expected by chance.</li>
+      <li>No recorded epilepsy is not the same as no epilepsy. Sex is not in the DNV list, so X-linked genes are not stratified by sex.</li>
+      <li>Known mechanisms and literature columns are a draft: provenance K means curator knowledge whose citation has not been re-verified.</li>
+    </ul>
+    <h4>Column guide</h4>
+    <dl class="dash-skeleton" data-draw="guide" data-source="columns"></dl>
+    <p>Data: NDD-Epi mechanism resource v0.3 (draft, 10 December 2026), built from Supplementary Tables 3, 4, 11, 12 and 15, the full 3DNT output, Genes4Epilepsy v2025-09 and v2026-09, and PanelApp Australia Genetic Epilepsy v2.39.</p>
+  </details>
+</div>
+
+
+
+<script>
+const NE = window.NE = { q: '', vt: '', lab: '', enr: '', cl: '', cur: '', min10: false, groups: new Set(), sort: null, page: 0, per: 25, gene: null, booted: false, cache: {} };
+const NE_INFORMATIVE = new Set(['NDD-Epi', 'NDD-Epi (nominally)', 'NDD-only', 'NDD-only (nominally)', 'No epilepsy shift']);
+const NE_GROUP_NAME = { 'Variant type': 'Variant-type statistics', '3D cluster (missense rows)': '3D cluster (missense rows)' };
+
+document.querySelectorAll('.ne').forEach((n) => { n.style.setProperty('--ne-c0', dash.colors[0]); n.style.setProperty('--ne-c1', dash.colors[1]); });
+
+dash.calc('row_counts', {
+  inputs: ['genes'],
+  title: 'Gene rows per summary label',
+  description: 'Rows of each variant type counted by summary label, ignoring the 3D cluster suffix.',
+  fn: (genes) => {
+    const labels = ['NDD-Epi', 'NDD-Epi (nominally)', 'NDD-only', 'NDD-only (nominally)', 'No epilepsy shift', 'Undetermined (<10 carriers)', 'No carriers'];
+    const base = (r) => String(r['Summary label'] ?? '').split(' with ')[0];
+    const out = [];
+    for (const vt of ['Missense', 'PTV']) for (const lab of labels)
+      out.push({ 'Variant type': vt, 'Label': lab, 'Rows': genes.filter((r) => r['Variant type'] === vt && base(r) === lab).length });
+    return out;
+  },
+});
+
+dash.calc('cluster_counts', {
+  inputs: ['genes'],
+  title: 'Genes per 3D cluster result',
+  description: 'Missense rows counted by 3DNT result, and by the epilepsy class of FWER-significant clusters.',
+  fn: (genes) => {
+    const miss = genes.filter((r) => r['Variant type'] === 'Missense');
+    const out = ['TRUE', 'TRUE (nominally)', 'FALSE', 'Not tested'].map((t) => ({ 'Result': t, 'Genes': miss.filter((r) => r['Significant missense 3D cluster (3DNT)'] === t).length }));
+    for (const c of ['NDD-Epi cluster', 'NDD-Epi cluster (nominally)', 'NDD-only cluster (nominally)', 'cluster, epilepsy n.s. vs baseline'])
+      out.push({ 'Result': 'Cluster class: ' + c, 'Genes': miss.filter((r) => r['Cluster class'] === c).length });
+    return out;
+  },
+});
+
+dash.calc('enriched_counts', {
+  inputs: ['genes'],
+  title: 'Genes per DNV-enrichment set',
+  description: 'Distinct genes significant in both DeNovoWEST runs, the full NDD run only, or the NDD-Epi run only.',
+  fn: (genes) => ['Both', 'NDD cohort', 'NDD-Epi'].map((s) => ({ 'DNV-enriched': s, 'Genes': new Set(genes.filter((r) => r['DNV-enriched'] === s).map((r) => r.Gene)).size })),
+});
+
+dash.calc('gene_count', {
+  inputs: ['genes'],
+  title: 'Genes in the table',
+  description: 'Distinct gene symbols.',
+  fn: (genes) => new Set(genes.map((r) => r.Gene)).size,
+});
+
+function neBase(r) { return String(r['Summary label'] ?? '').split(' with ')[0]; }
+function neKind(label) {
+  const b = String(label ?? '').split(' with ')[0];
+  return { 'NDD-Epi': 'epi', 'NDD-Epi (nominally)': 'epi-nom', 'NDD-only': 'only', 'NDD-only (nominally)': 'only-nom' }[b]
+    || (b === 'No epilepsy shift' || b === 'n.s.' ? 'none' : 'na');
+}
+function neNum(v) { if (v === 'Infinity') return Infinity; if (v === '-Infinity') return -Infinity; return typeof v === 'number' ? v : NaN; }
+function neFmt(v, f) {
+  if (v === null || v === undefined || v === '') return '';
+  if (v === 'Infinity') return '∞';
+  if (v === '-Infinity') return '−∞';
+  if (f === 'bool' || typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v !== 'number') return String(v);
+  if (f === 'percent') return (v * 100).toFixed(1) + '%';
+  if (f === 'p') return v === 0 ? '0' : v >= 0.01 ? v.toFixed(2) : v.toExponential(1);
+  if (f === 'decimal2') return v.toFixed(2);
+  if (f === 'decimal3') return v.toFixed(3);
+  if (f === 'integer') return Math.round(v).toLocaleString('en-US');
+  return String(v);
+}
+function neW(s) { return String(s).replace(/%/g, '%25').replace(/&/g, '%26').replace(/=/g, '%3D'); }
+function neK(s) { return neW(s).replace(/,/g, '%2C'); }
+function neWhere(w) {
+  const o = {};
+  for (const part of String(w || '').split('&')) { const i = part.indexOf('='); if (i > 0) o[decodeURIComponent(part.slice(0, i))] = decodeURIComponent(part.slice(i + 1)); }
+  return o;
+}
+function neNote(text, err) { const p = document.createElement('p'); p.className = err ? 'ne-err' : 'ne-sub'; p.textContent = text; return p; }
+
+function neTiers(rows) {
+  if (NE.cache.tierSrc !== rows) {
+    const m = new Map();
+    for (const r of rows) if (r['Variant type'] === 'Missense') m.set(r.Gene, r['Significant missense 3D cluster (3DNT)']);
+    NE.cache.tierSrc = rows; NE.cache.tiers = m;
+  }
+  return NE.cache.tiers;
+}
+function nePasses(r, tiers) {
+  const toks = NE.q.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const g = String(r.Gene).toUpperCase();
+  if (toks.length === 1 && !g.startsWith(toks[0])) return false;
+  if (toks.length > 1 && !toks.includes(g)) return false;
+  if (NE.vt && r['Variant type'] !== NE.vt) return false;
+  if (NE.lab && neBase(r) !== NE.lab) return false;
+  if (NE.enr && r['DNV-enriched'] !== NE.enr) return false;
+  if (NE.cl && tiers.get(r.Gene) !== NE.cl) return false;
+  if (NE.cur && (r['Curated epilepsy gene (G4E or PanelApp Green)'] === true) !== (NE.cur === 'yes')) return false;
+  if (NE.min10 && !NE_INFORMATIVE.has(neBase(r))) return false;
+  return true;
+}
+function neRedraw() { NE.page = 0; dash.draw('table'); dash.draw('volcano'); }
+function neOpenGene(gene) {
+  NE.gene = gene;
+  document.querySelectorAll('#ne-gene').forEach((s) => { s.hidden = false; });
+  dash.draw('gene');
+  dash.draw('val');
+  if (/^[A-Za-z0-9-]+$/.test(gene)) { try { dash.setLink(gene); } catch (e) { /* link is a convenience */ } }
+  document.querySelectorAll('#ne-gene').forEach((s) => s.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+}
+window.neOpenGene = neOpenGene;
+
+// Controls: listen only, keep state in NE, redraw.
+document.querySelectorAll('#ne-q').forEach((el) => el.addEventListener('input', () => { NE.q = el.value; neRedraw(); }));
+for (const [id, key] of [['ne-vt', 'vt'], ['ne-lab', 'lab'], ['ne-enr', 'enr'], ['ne-cl', 'cl'], ['ne-cur', 'cur']])
+  document.querySelectorAll('#' + id).forEach((el) => el.addEventListener('change', () => { NE[key] = el.value; neRedraw(); }));
+document.querySelectorAll('#ne-min10').forEach((el) => el.addEventListener('change', () => { NE.min10 = el.checked; neRedraw(); }));
+document.querySelectorAll('#ne-groups input[type=checkbox]').forEach((el) => el.addEventListener('change', () => {
+  if (el.checked) NE.groups.add(el.value); else NE.groups.delete(el.value);
+  dash.draw('table');
+}));
+document.querySelectorAll('#ne-reset').forEach((b) => b.addEventListener('click', () => {
+  Object.assign(NE, { q: '', vt: '', lab: '', enr: '', cl: '', cur: '', min10: false, sort: null });
+  document.querySelectorAll('#ne-q, #ne-vt, #ne-lab, #ne-enr, #ne-cl, #ne-cur').forEach((el) => { el.value = ''; });
+  document.querySelectorAll('#ne-min10').forEach((el) => { el.checked = false; });
+  neRedraw();
+}));
+document.querySelectorAll('#ne-gene-close').forEach((b) => b.addEventListener('click', () => {
+  NE.gene = null;
+  document.querySelectorAll('#ne-gene').forEach((s) => { s.hidden = true; });
+}));
+
+// Open a gene named in the link (#KCNQ2) once the table has loaded.
+dash.onData(() => {
+  if (NE.booted) return;
+  const g = dash.data('genes');
+  if (g.status !== 'ok') return;
+  NE.booted = true;
+  let h = '';
+  try { h = decodeURIComponent((location.hash || '').slice(1)); } catch (e) { h = ''; }
+  if (h && g.data.some((r) => r.Gene === h)) {
+    NE.gene = h;
+    document.querySelectorAll('#ne-gene').forEach((s) => { s.hidden = false; });
+  }
+});
+
+dash.draw('val', (el) => {
+  const d = dash.data(el.dataset.source);
+  if (d.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (d.status !== 'ok') { el.textContent = '—'; return; }
+  let v = null;
+  if (!el.dataset.field) v = d.data;
+  else {
+    const w = neWhere(el.dataset.where);
+    const row = (d.data || []).find((r) => Object.entries(w).every(([k, x]) => String(r[k]) === x));
+    v = row ? row[el.dataset.field] : null;
+  }
+  if (v === null || v === undefined || typeof v === 'object') { el.textContent = '—'; return; }
+  el.textContent = el.dataset.fmt === 'pct' ? (v * 100).toFixed(1) + '%' : typeof v === 'number' ? v.toLocaleString('en-US') : String(v);
+});
+
+dash.draw('volcano', (el) => {
+  const g = dash.data('genes');
+  if (g.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (g.status !== 'ok') { el.replaceChildren(neNote(g.status === 'error' ? 'The gene table could not be loaded, so the chart is empty.' : '—', g.status === 'error')); return; }
+  const tiers = neTiers(g.data);
+  const OR = 'OR (NDD-Epi vs NDD-only)';
+  const pts = g.data.filter((r) => NE_INFORMATIVE.has(neBase(r)) && typeof r.P === 'number' && r[OR] !== null && r[OR] !== undefined);
+  const finite = pts.map((r) => neNum(r[OR])).filter((v) => v > 0 && isFinite(v));
+  const lo = Math.min(d3.min(finite) ?? 0.5, 0.5) / 1.5, hi = Math.max(d3.max(finite) ?? 2, 2) * 1.5;
+  const ymax = Math.max(2, d3.max(pts, (r) => -Math.log10(Math.max(r.P, 1e-300))) || 2);
+  const W = el.clientWidth || 640;
+  const two = W >= 600;
+  const pw = Math.max(240, two ? Math.floor((W - 16) / 2) : W);
+  const ph = 270, m = { t: 10, r: 14, b: 40, l: 44 };
+  el.replaceChildren();
+  const root = d3.select(el);
+  const panels = root.append('div').attr('class', 'ne-panels');
+  const tip = root.append('div').attr('class', 'ne-tip').property('hidden', true);
+  const ticks = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].filter((t) => t >= lo && t <= hi);
+  const style = (r) => {
+    const k = neKind(r['Summary label']);
+    if (k === 'epi') return { f: 'var(--ne-c0)', s: 'var(--ne-c0)', r: 4.5 };
+    if (k === 'epi-nom') return { f: 'transparent', s: 'var(--ne-c0)', r: 4 };
+    if (k === 'only') return { f: 'var(--ne-c1)', s: 'var(--ne-c1)', r: 4.5 };
+    if (k === 'only-nom') return { f: 'transparent', s: 'var(--ne-c1)', r: 4 };
+    return { f: 'var(--cds-chart-muted)', s: 'transparent', r: 2.6 };
+  };
+  const order = { none: 0, 'epi-nom': 1, 'only-nom': 1, epi: 2, only: 2, na: 0 };
+  for (const vt of ['Missense', 'PTV']) {
+    const P = pts.filter((r) => r['Variant type'] === vt).sort((a, b) => order[neKind(a['Summary label'])] - order[neKind(b['Summary label'])]);
+    const box = panels.append('div').attr('class', 'ne-panel');
+    box.append('p').attr('class', 'ne-panel-title').text(`${vt} (${P.length} genes with ≥10 carriers)`);
+    const svg = box.append('svg').attr('width', pw).attr('height', ph).attr('role', 'img')
+      .attr('aria-label', `${vt} DNVs: odds ratio for NDD-Epi versus NDD-only against minus log10 P, ${P.length} genes.`);
+    const x = d3.scaleLog().domain([lo, hi]).range([m.l, pw - m.r]).clamp(true);
+    const y = d3.scaleLinear().domain([0, ymax * 1.06]).nice().range([ph - m.b, m.t]);
+    svg.append('line').attr('x1', x(1)).attr('x2', x(1)).attr('y1', m.t).attr('y2', ph - m.b).style('stroke', 'var(--cds-chart-reference)');
+    const y05 = y(-Math.log10(0.05));
+    svg.append('line').attr('x1', m.l).attr('x2', pw - m.r).attr('y1', y05).attr('y2', y05).style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '3 3');
+    svg.append('text').attr('class', 'ne-axis-label').attr('x', pw - m.r).attr('y', y05 - 4).attr('text-anchor', 'end').text('P = 0.05');
+    svg.append('g').attr('transform', `translate(0,${ph - m.b})`).call(d3.axisBottom(x).tickValues(ticks).tickFormat(d3.format('~g')).tickSizeOuter(0));
+    svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSizeOuter(0));
+    svg.append('text').attr('class', 'ne-axis-label').attr('x', (m.l + pw - m.r) / 2).attr('y', ph - 6).attr('text-anchor', 'middle').text('Odds ratio, NDD-Epi vs NDD-only (log scale)');
+    svg.append('text').attr('class', 'ne-axis-label').attr('transform', `translate(12,${(m.t + ph - m.b) / 2}) rotate(-90)`).attr('text-anchor', 'middle').text('−log10 P');
+    const cx = (r) => { const v = neNum(r[OR]); return v === 0 ? m.l + 3 : !isFinite(v) ? pw - m.r - 3 : x(v); };
+    const cy = (r) => y(-Math.log10(Math.max(r.P, 1e-300)));
+    svg.append('g').selectAll('circle').data(P).join('circle')
+      .attr('cx', cx).attr('cy', cy).attr('r', (r) => style(r).r)
+      .style('fill', (r) => style(r).f).style('stroke', (r) => style(r).s).style('stroke-width', 1.6)
+      .style('opacity', (r) => (nePasses(r, tiers) ? 0.95 : 0.12))
+      .on('pointerenter', (event, r) => {
+        tip.property('hidden', false).selectAll('*').remove();
+        tip.append('strong').text(`${r.Gene} · ${r['Variant type']}`);
+        tip.append('span').text(String(r['Summary label']));
+        tip.append('span').text(`Carriers: ${r['NDD-Epi carriers (6 cohorts)']} NDD-Epi, ${r['NDD-only carriers (6 cohorts)']} NDD-only`);
+        tip.append('span').text(`OR ${neFmt(r[OR], 'decimal2')} (${r['OR 95% CI'] ?? ''}), P ${neFmt(r.P, 'p')}, FDR ${neFmt(r.FDR, 'p')}`);
+        const [px, py] = d3.pointer(event, el);
+        const tw = 260;
+        tip.style('left', `${Math.min(Math.max(0, px + 12), Math.max(0, el.clientWidth - tw))}px`).style('top', `${py + 12}px`);
+      })
+      .on('pointerleave', () => tip.property('hidden', true))
+      .on('click', (event, r) => { tip.property('hidden', true); neOpenGene(r.Gene); });
+    // Name the FDR-significant genes where the labels do not collide.
+    const placed = [];
+    const sig = P.filter((r) => ['epi', 'only'].includes(neKind(r['Summary label'])) && nePasses(r, tiers)).sort((a, b) => a.P - b.P);
+    for (const r of sig) {
+      if (placed.length >= 10) break;
+      const lx = cx(r) + 6, ly = cy(r) - 6, w = String(r.Gene).length * 6.4 + 2, h = 12;
+      const box2 = { x0: lx > pw - m.r - w ? lx - w - 12 : lx, y0: ly - h + 2 };
+      box2.x1 = box2.x0 + w; box2.y1 = box2.y0 + h;
+      if (box2.y0 < m.t - 4 || placed.some((b) => !(box2.x1 < b.x0 || box2.x0 > b.x1 || box2.y1 < b.y0 || box2.y0 > b.y1))) continue;
+      placed.push(box2);
+      svg.append('text').attr('class', 'ne-pt-label').attr('x', box2.x0).attr('y', box2.y1 - 2).text(r.Gene);
+    }
+  }
+});
+
+dash.draw('table', (el) => {
+  const g = dash.data('genes'), c = dash.data('columns');
+  if (g.status === 'loading' || c.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (g.status !== 'ok' || c.status !== 'ok') { el.replaceChildren(neNote(g.status === 'error' || c.status === 'error' ? 'The gene table could not be loaded.' : '—', true)); return; }
+  const tiers = neTiers(g.data);
+  const cols = c.data.filter((x) => x.Group === 'Main columns' || NE.groups.has(x.Group));
+  if (NE.cache.longSrc !== g.data) {
+    const L = new Set();
+    for (const col of c.data) if (col.Format === 'text' && g.data.some((r) => typeof r[col.Column] === 'string' && r[col.Column].length > 45)) L.add(col.Column);
+    NE.cache.longSrc = g.data; NE.cache.long = L;
+  }
+  let rows = g.data.filter((r) => nePasses(r, tiers));
+  if (NE.sort) {
+    const { col, dir } = NE.sort;
+    rows = rows.slice().sort((a, b) => {
+      const va = a[col], vb = b[col];
+      const ea = va === null || va === undefined || va === '', eb = vb === null || vb === undefined || vb === '';
+      if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
+      const na = neNum(va), nb = neNum(vb);
+      const cmp = !isNaN(na) && !isNaN(nb) ? na - nb : String(va).localeCompare(String(vb), 'en', { numeric: true });
+      return dir * cmp;
+    });
+  }
+  const pages = Math.max(1, Math.ceil(rows.length / NE.per));
+  NE.page = Math.min(NE.page, pages - 1);
+  const start = NE.page * NE.per, shown = rows.slice(start, start + NE.per);
+
+  const count = neNote(rows.length ? `${rows.length.toLocaleString('en-US')} of ${g.data.length.toLocaleString('en-US')} rows match.` : 'No rows match these filters.');
+  count.className = 'ne-count';
+  const scroll = document.createElement('div'); scroll.className = 'ne-scroll';
+  const table = document.createElement('table'); table.className = 'ne-table';
+  table.dataset.source = 'genes'; table.dataset.rowKey = 'Gene,Variant type';
+  const thead = table.createTHead(), hr = thead.insertRow();
+  for (const col of cols) {
+    const th = document.createElement('th');
+    th.dataset.field = col.Column;
+    if (col.Group !== 'Main columns') th.classList.add('ne-g');
+    if (col.Description) th.title = col.Description;
+    const sorted = NE.sort && NE.sort.col === col.Column;
+    th.setAttribute('aria-sort', sorted ? (NE.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'ne-sortbtn';
+    b.textContent = col.Column + (sorted ? (NE.sort.dir > 0 ? ' ▲' : ' ▼') : '');
+    b.addEventListener('click', () => {
+      NE.sort = sorted && NE.sort.dir > 0 ? { col: col.Column, dir: -1 } : sorted ? null : { col: col.Column, dir: 1 };
+      NE.page = 0; dash.draw('table');
+    });
+    th.appendChild(b); hr.appendChild(th);
+  }
+  const tb = table.createTBody();
+  for (const r of shown) {
+    const tr = tb.insertRow();
+    tr.dataset.key = `${neK(r.Gene)},${neK(r['Variant type'])}`;
+    for (const col of cols) {
+      const td = tr.insertCell();
+      const v = r[col.Column];
+      if (col.Column === 'Gene') {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'ne-genebtn'; b.textContent = String(v);
+        b.addEventListener('click', () => neOpenGene(String(v)));
+        td.appendChild(b);
+      } else if (col.Column === 'Summary label' || col.Column === 'DNV freq. (NDD-Epi vs NDD-only)') {
+        const s = document.createElement('span'); s.className = 'ne-chip'; s.dataset.l = neKind(v); s.textContent = neFmt(v, col.Format);
+        td.appendChild(s);
+        if (col.Column === 'Summary label') td.classList.add('ne-long');
+      } else if (NE.cache.long.has(col.Column)) {
+        td.classList.add('ne-long');
+        const s = document.createElement('span'); s.textContent = neFmt(v, col.Format); td.appendChild(s);
+      } else {
+        td.textContent = neFmt(v, col.Format);
+        if (['percent', 'p', 'decimal2', 'decimal3', 'integer'].includes(col.Format)) td.classList.add('ne-num');
+      }
+    }
+  }
+  scroll.appendChild(table);
+  const pager = document.createElement('div'); pager.className = 'ne-pager';
+  const prev = document.createElement('button'); prev.type = 'button'; prev.className = 'ne-btn'; prev.textContent = 'Previous';
+  const next = document.createElement('button'); next.type = 'button'; next.className = 'ne-btn'; next.textContent = 'Next';
+  prev.disabled = NE.page === 0; next.disabled = NE.page >= pages - 1;
+  prev.addEventListener('click', () => { NE.page -= 1; dash.draw('table'); });
+  next.addEventListener('click', () => { NE.page += 1; dash.draw('table'); });
+  const where = document.createElement('span');
+  where.textContent = rows.length ? `Rows ${(start + 1).toLocaleString('en-US')}–${(start + shown.length).toLocaleString('en-US')} · page ${NE.page + 1} of ${pages}` : '';
+  pager.append(prev, next, where);
+  el.replaceChildren(count, scroll, pager);
+});
+
+dash.draw('gene', (el) => {
+  const g = dash.data('genes'), c = dash.data('columns');
+  if (g.status === 'loading' || c.status === 'loading') return;
+  if (g.status !== 'ok' || c.status !== 'ok') { el.replaceChildren(neNote('The gene table could not be loaded.', true)); return; }
+  const rows = g.data.filter((r) => r.Gene === NE.gene);
+  if (!rows.length) { el.textContent = '—'; return; }
+  const m = rows.find((r) => r['Variant type'] === 'Missense') || rows[0];
+  const p = rows.find((r) => r['Variant type'] === 'PTV') || rows[0];
+  const where = (r) => `Gene=${neW(r.Gene)}&Variant type=${neW(r['Variant type'])}`;
+  const mark = (node, r, col) => { node.dataset.source = 'genes'; node.dataset.field = col; node.dataset.where = where(r); return node; };
+  const frag = [];
+  const h = document.createElement('h3'); h.className = 'ne-gene-name'; h.textContent = m.Gene; frag.push(h);
+  const lab = mark(document.createElement('p'), m, 'Gene-level label (both variant types)'); lab.className = 'ne-gene-label';
+  lab.textContent = String(m['Gene-level label (both variant types)'] ?? ''); frag.push(lab);
+  const chips = document.createElement('div'); chips.className = 'ne-chips';
+  for (const [col, pre] of [['DNV-enriched', 'DNV-enriched: '], ['Main DNV-enrichment', 'Main enrichment: '], ['Curated epilepsy gene (G4E or PanelApp Green)', 'Curated epilepsy gene: '], ['Inheritance', 'Inheritance: ']]) {
+    if (m[col] === null || m[col] === undefined || m[col] === '') continue;
+    const s = document.createElement('span'); s.className = 'ne-chip'; s.dataset.l = 'na';
+    const v = mark(document.createElement('span'), m, col); v.textContent = neFmt(m[col], typeof m[col] === 'boolean' ? 'bool' : 'text');
+    s.append(pre, v); chips.appendChild(s);
+  }
+  frag.push(chips);
+  const grid = document.createElement('div'); grid.className = 'ne-grps';
+  const groups = [...new Set(c.data.map((x) => x.Group))];
+  for (const grp of groups) {
+    const fields = c.data.filter((x) => x.Group === grp && x.Column !== 'Gene' && x.Column !== 'Variant type');
+    const lines = fields.filter((f) => [m[f.Column], p[f.Column]].some((v) => v !== null && v !== undefined && v !== '' && v !== 'Not applicable'));
+    if (!lines.length) continue;
+    const sec = document.createElement('section'); sec.className = 'ne-grp';
+    const h4 = document.createElement('h4'); h4.textContent = NE_GROUP_NAME[grp] || grp; sec.appendChild(h4);
+    const t = document.createElement('table'); t.className = 'ne-kv';
+    const filled = (r, f) => r[f.Column] !== null && r[f.Column] !== undefined && r[f.Column] !== '' && r[f.Column] !== 'Not applicable';
+    const oneSide = lines.every((f) => !filled(p, f)) ? 'Missense' : lines.every((f) => !filled(m, f)) ? 'PTV' : null;
+    const differs = !oneSide && lines.some((f) => JSON.stringify(m[f.Column]) !== JSON.stringify(p[f.Column]));
+    if (differs || oneSide) {
+      const hr = t.createTHead().insertRow();
+      for (const txt of oneSide ? ['', oneSide + ' row only'] : ['', 'Missense', 'PTV']) { const th = document.createElement('th'); th.textContent = txt; hr.appendChild(th); }
+    }
+    const tb = t.createTBody();
+    for (const f of lines) {
+      const tr = tb.insertRow();
+      const th = document.createElement('th'); th.scope = 'row'; th.textContent = f.Column; if (f.Description) th.title = f.Description; tr.appendChild(th);
+      const same = JSON.stringify(m[f.Column]) === JSON.stringify(p[f.Column]);
+      const cell = (r) => {
+        const td = mark(tr.insertCell(), r, f.Column);
+        const v = r[f.Column];
+        if (f.Column === 'Summary label' || f.Column === 'DNV freq. (NDD-Epi vs NDD-only)') {
+          const s = document.createElement('span'); s.className = 'ne-chip'; s.dataset.l = neKind(v); s.textContent = neFmt(v, f.Format); td.appendChild(s);
+        } else td.textContent = neFmt(v, f.Format);
+        return td;
+      };
+      if (oneSide) cell(oneSide === 'PTV' ? p : m);
+      else if (same) { const td = cell(m); if (differs) td.colSpan = 2; }
+      else { cell(m); cell(p); }
+    }
+    sec.appendChild(t); grid.appendChild(sec);
+  }
+  frag.push(grid);
+  el.replaceChildren(...frag);
+});
+
+dash.draw('guide', (el) => {
+  const c = dash.data('columns');
+  if (c.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (c.status !== 'ok') { el.replaceChildren(neNote('The column guide could not be loaded.', true)); return; }
+  const items = [];
+  for (const col of c.data.filter((x) => x.Description)) {
+    const dt = document.createElement('dt'); dt.textContent = col.Column;
+    const dd = document.createElement('dd'); dd.textContent = col.Description;
+    items.push(dt, dd);
+  }
+  el.replaceChildren(...items);
+});
+</script>
+<style>
+.ne-3d { margin: 0 0 var(--cds-gap-md); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-md); min-width: 0; }
+.ne-3d-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--cds-gap-xs) var(--cds-gap-md); margin-bottom: var(--cds-gap-sm); }
+.ne-3d-head h4 { margin: 0; font-size: var(--cds-font-size-body); font-weight: var(--cds-font-weight-medium); }
+.ne-3d-model { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-3d-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--cds-gap-sm); margin-bottom: var(--cds-gap-sm); }
+.ne-seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.ne-seg-btn { font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.ne-seg-btn[aria-checked="true"] { background: var(--color-fg); border-color: var(--color-fg); color: var(--color-bg); }
+.ne-3d-zoom { display: inline-flex; gap: var(--cds-gap-xs); }
+.ne-3d-stage { position: relative; width: 100%; height: clamp(300px, 58vw, 460px); border-radius: var(--cds-radius); overflow: hidden; background: var(--color-panel); border: 1px solid var(--color-border-line); }
+.ne-3d-tip { position: absolute; z-index: 10; pointer-events: none; padding: 4px 8px; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: 6px; font-size: var(--cds-font-size-caption); max-width: min(280px, calc(100% - 8px)); }
+.ne-3d-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cds-gap-xs) var(--cds-gap-md); margin-top: var(--cds-gap-sm); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-3d-legend .ne-grad { display: grid; grid-template-columns: auto minmax(120px, 220px) auto; align-items: center; gap: 6px; }
+.ne-3d-legend .ne-grad i { display: block; height: 10px; border-radius: 5px; }
+.ne-3d-legend .ne-key { display: inline-flex; align-items: center; gap: 6px; }
+.ne-3d-legend .ne-key i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.ne-3d-legend .ne-key i.ne-dot { border-radius: 50%; }
+.ne-3d-note { margin: var(--cds-gap-sm) 0 0; padding: var(--cds-pad-xs) var(--cds-pad-sm); border-left: 3px solid var(--color-warn); font-size: var(--cds-font-size-caption); line-height: 1.45; }
+.ne-3d-foot { margin: var(--cds-gap-sm) 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ne-3d-foot a { color: inherit; }
+</style>
+<script>
+// 3D structures (website only). Genes listed in structures/index.json get a viewer in their gene card,
+// built from the files that structures/convert_pse.py writes from the PyMOL sessions.
+const NE3D = { manifest: null, lib: null, token: 0 };
+const NE3D_LIB = 'https://cdn.jsdelivr.net/npm/3dmol@2.5.5/build/3Dmol-min.js';
+const NE3D_AA = { ALA: 'A', ARG: 'R', ASN: 'N', ASP: 'D', CYS: 'C', GLN: 'Q', GLU: 'E', GLY: 'G', HIS: 'H', ILE: 'I', LEU: 'L', LYS: 'K', MET: 'M', PHE: 'F', PRO: 'P', SER: 'S', THR: 'T', TRP: 'W', TYR: 'Y', VAL: 'V' };
+const NE3D_PLDDT = [[90, '#0053d6', 'Very high (> 90)'], [70, '#65cbf3', 'Confident (70–90)'], [50, '#ffdb13', 'Low (50–70)'], [-Infinity, '#ff7d45', 'Very low (< 50)']];
+
+function ne3dEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+async function ne3dManifest() {
+  if (NE3D.manifest) return NE3D.manifest;
+  try { const r = await fetch('structures/index.json'); NE3D.manifest = r.ok ? ((await r.json()).genes || {}) : {}; } catch (e) { NE3D.manifest = {}; }
+  return NE3D.manifest;
+}
+function ne3dLib() {
+  if (window.$3Dmol) return Promise.resolve();
+  if (!NE3D.lib) NE3D.lib = new Promise((resolve, reject) => {
+    const s = document.createElement('script'); s.src = NE3D_LIB; s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { NE3D.lib = null; reject(new Error('the viewer library did not load')); };
+    document.head.appendChild(s);
+  });
+  return NE3D.lib;
+}
+function ne3dDnvs(gene) {
+  const g = dash.data('genes');
+  const row = (g.data || []).find((r) => r.Gene === gene && r['Variant type'] === 'Missense');
+  const txt = row && row['Residues with DNVs in cluster (count)'];
+  if (!txt) return [];
+  return String(txt).split(',').map((s) => s.trim().match(/^(\d+)(?:\s*\(x(\d+)\))?$/)).filter(Boolean).map((m) => ({ resi: +m[1], n: m[2] ? +m[2] : 1 }));
+}
+
+window.neAfterGene = async (card) => {
+  const gene = NE.gene, token = ++NE3D.token;
+  const man = await ne3dManifest();
+  if (!gene || !man[gene] || token !== NE3D.token || !card.isConnected) return;
+  const o = { gene };
+  o.sec = ne3dEl('section', 'ne-3d'); o.sec.id = 'ne-3d';
+  const head = ne3dEl('div', 'ne-3d-head');
+  o.model = ne3dEl('span', 'ne-3d-model', 'Loading the structure…');
+  head.append(ne3dEl('h4', null, '3D structure'), o.model);
+  const controls = ne3dEl('div', 'ne-3d-controls');
+  o.seg = ne3dEl('div', 'ne-seg'); o.seg.setAttribute('role', 'radiogroup'); o.seg.setAttribute('aria-label', 'Colour the structure by');
+  const zoom = ne3dEl('div', 'ne-3d-zoom');
+  o.bClu = ne3dEl('button', 'ne-btn', 'Cluster'); o.bClu.type = 'button';
+  o.bAll = ne3dEl('button', 'ne-btn', 'Whole protein'); o.bAll.type = 'button';
+  zoom.append(o.bClu, o.bAll); controls.append(o.seg, zoom);
+  o.stage = ne3dEl('div', 'ne-3d-stage');
+  o.tip = ne3dEl('div', 'ne-3d-tip'); o.tip.hidden = true;
+  o.legend = ne3dEl('div', 'ne-3d-legend');
+  o.note = ne3dEl('p', 'ne-3d-note'); o.note.hidden = true;
+  o.foot = ne3dEl('p', 'ne-3d-foot');
+  o.sec.append(head, controls, o.stage, o.legend, o.note, o.foot);
+  const chips = card.querySelector('.ne-chips');
+  if (chips) chips.after(o.sec); else card.prepend(o.sec);
+  try {
+    const r = await fetch('structures/' + man[gene]);
+    if (!r.ok) throw new Error('structures/' + man[gene] + ' is missing');
+    o.info = await r.json();
+    [o.pdb] = await Promise.all([
+      fetch('structures/' + o.info.pdb).then((x) => { if (!x.ok) throw new Error('structures/' + o.info.pdb + ' is missing'); return x.text(); }),
+      ne3dLib()]);
+    if (token !== NE3D.token || !o.sec.isConnected) return;
+    ne3dBuild(o);
+  } catch (e) {
+    o.model.textContent = '';
+    o.stage.replaceChildren(ne3dEl('p', 'ne-err', 'The 3D structure could not be shown: ' + e.message + '.'));
+  }
+};
+
+function ne3dBuild(o) {
+  const { info } = o;
+  const css = getComputedStyle(o.sec);
+  const accent = (getComputedStyle(document.querySelector('.ne') || document.body).getPropertyValue('--ne-c0') || '#c8326b').trim();
+  const viewer = $3Dmol.createViewer(o.stage, { backgroundColor: css.getPropertyValue('--color-panel').trim() || '#ffffff', antialias: true });
+  o.stage.append(o.tip);
+  NE3D.viewer = viewer;
+  if (viewer.setHoverDuration) viewer.setHoverDuration(150);
+  const model = viewer.addModel(o.pdb, 'pdb');
+  const ca = new Map();
+  for (const a of model.selectedAtoms({})) if (a.atom === 'CA') ca.set(a.resi, a);
+  const dnvs = ne3dDnvs(o.gene).filter((d) => ca.has(d.resi));
+  const dnvAt = new Map(dnvs.map((d) => [d.resi, d.n]));
+  const views = info.views.map((v) => {
+    const col = new Map(), val = new Map();
+    for (const [chain, a, b, hex] of v.runs) for (let i = a; i <= b; i++) col.set(chain + ':' + i, hex);
+    for (const [chain, s] of Object.entries(v.values || {})) s.v.forEach((x, i) => val.set(chain + ':' + (s.resi ? s.resi[i] : s.start + i), x));
+    return Object.assign({}, v, { col, val });
+  });
+  const grey = '#bdbdbd';
+  const name = (a) => (NE3D_AA[a.resn] || a.resn) + a.resi;
+  const opts = views.map((v) => ({
+    id: v.id, label: v.label, value: (a) => v.val.get(a.chain + ':' + a.resi),
+    apply() {
+      const cf = (a) => v.col.get(a.chain + ':' + a.resi) || grey;
+      viewer.setStyle({}, { cartoon: { colorfunc: cf } });
+      for (const [chain, resi] of v.sticks) viewer.addStyle({ chain, resi }, { stick: { colorfunc: cf, radius: 0.25 } });
+      for (const [chain, resi] of v.spheres) viewer.addStyle({ chain, resi }, { sphere: { colorfunc: cf, scale: 0.4 } });
+    },
+    legend() {
+      const L = v.legend || {};
+      if (L.type === 'continuous') {
+        const lo = L.stops[0][0], hi = L.stops[L.stops.length - 1][0], span = hi - lo || 1;
+        const bar = ne3dEl('span', 'ne-grad'); const i = ne3dEl('i');
+        i.style.background = 'linear-gradient(90deg,' + L.stops.map(([x, c]) => c + ' ' + (100 * (x - lo) / span).toFixed(1) + '%').join(',') + ')';
+        bar.append(ne3dEl('span', null, lo.toFixed(2)), i, ne3dEl('span', null, hi.toFixed(2)));
+        o.legend.replaceChildren(ne3dEl('span', null, v.label + ' per residue, coloured as in the PyMOL session'), bar);
+      } else {
+        o.legend.replaceChildren(ne3dEl('span', null, 'Colours as in the PyMOL session'), ...(L.colours || []).map(([c]) => { const k = ne3dEl('span', 'ne-key'); const sw = ne3dEl('i'); sw.style.background = c; k.append(sw); return k; }));
+      }
+    },
+  }));
+  if (dnvs.length) opts.push({
+    id: 'dnv', label: 'DNVs in cluster',
+    apply() {
+      viewer.setStyle({}, { cartoon: { color: grey } });
+      for (const d of dnvs) {
+        const a = ca.get(d.resi);
+        viewer.addStyle({ resi: d.resi }, { cartoon: { color: accent }, stick: { color: accent, radius: 0.22 } });
+        viewer.addStyle({ resi: d.resi, atom: 'CA' }, { sphere: { color: accent, radius: 1.0 + 0.45 * (d.n - 1) } });
+        viewer.addLabel(name(a) + (d.n > 1 ? ' ×' + d.n : ''), { position: { x: a.x, y: a.y, z: a.z }, fontSize: 12, fontColor: '#ffffff', backgroundColor: '#222222', backgroundOpacity: 0.75, inFront: true, alignment: 'bottomLeft' });
+      }
+    },
+    legend() {
+      const k = ne3dEl('span', 'ne-key'); const sw = ne3dEl('i', 'ne-dot'); sw.style.background = accent;
+      k.append(sw, 'Residue with missense DNVs in the 3DNT neighbourhood (larger = more carriers)');
+      o.legend.replaceChildren(k);
+    },
+  });
+  if (info.plddt) opts.push({
+    id: 'plddt', label: 'AlphaFold confidence', value: null,
+    apply() { viewer.setStyle({}, { cartoon: { colorfunc: (a) => NE3D_PLDDT.find(([t]) => a.b > t)[1] } }); },
+    legend() {
+      o.legend.replaceChildren(ne3dEl('span', null, 'pLDDT'), ...NE3D_PLDDT.map(([, c, t]) => { const k = ne3dEl('span', 'ne-key'); const sw = ne3dEl('i'); sw.style.background = c; k.append(sw, t); return k; }));
+    },
+  });
+  let current = null;
+  const select = (opt) => {
+    current = opt;
+    o.seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === opt.id)));
+    viewer.removeAllLabels();
+    viewer.setStyle({}, {});
+    opt.apply(); opt.legend(); viewer.render();
+  };
+  for (const opt of opts) {
+    const b = ne3dEl('button', 'ne-seg-btn', opt.label); b.type = 'button'; b.dataset.id = opt.id; b.setAttribute('role', 'radio');
+    b.addEventListener('click', () => select(opt));
+    o.seg.append(b);
+  }
+  const cluster = dnvs.length ? { resi: (() => { const lo = Math.min(...dnvs.map((d) => d.resi)) - 12, hi = Math.max(...dnvs.map((d) => d.resi)) + 12; return lo + '-' + hi; })() } : null;
+  o.bClu.hidden = !cluster;
+  o.bClu.addEventListener('click', () => { viewer.zoomTo(cluster, 500); });
+  o.bAll.addEventListener('click', () => { viewer.zoomTo({}, 500); });
+  viewer.setHoverable({}, true, (a) => {
+    const parts = [name(a)];
+    const v = current && current.value ? current.value(a) : undefined;
+    if (v !== undefined && v !== null) parts.push(current.label + ' ' + Number(v).toFixed(2));
+    if (info.plddt) parts.push('pLDDT ' + Math.round(a.b));
+    if (dnvAt.has(a.resi)) parts.push(dnvAt.get(a.resi) + (dnvAt.get(a.resi) > 1 ? ' DNVs' : ' DNV'));
+    o.tip.textContent = parts.join(' · ');
+    o.tip.hidden = false; // shown before measuring its width
+    const p = viewer.modelToScreen({ x: a.x, y: a.y, z: a.z }); // page coordinates
+    const r = o.stage.getBoundingClientRect();
+    const x = p.x - r.left - window.scrollX, y = p.y - r.top - window.scrollY;
+    o.tip.style.left = Math.min(Math.max(4, x + 10), Math.max(4, o.stage.clientWidth - o.tip.offsetWidth - 4)) + 'px';
+    o.tip.style.top = Math.max(4, y - o.tip.offsetHeight - 8) + 'px';
+  }, () => { o.tip.hidden = true; });
+  o.model.textContent = (info.plddt ? 'AlphaFold model ' : 'Model ') + info.model;
+  if (info.plddt && dnvs.length) {
+    const mean = dnvs.reduce((s, d) => s + ca.get(d.resi).b, 0) / dnvs.length;
+    if (mean < 70) {
+      o.note.textContent = `The cluster residues (${dnvs.map((d) => name(ca.get(d.resi))).join(', ')}) have a mean pLDDT of ${Math.round(mean)}: ` +
+        (mean < 50 ? 'AlphaFold does not place this region reliably, so read the cluster as sequence-local rather than as a 3D arrangement.' : 'their placement in 3D is uncertain.');
+      o.note.hidden = false;
+    }
+  }
+  o.foot.append('Drag to rotate, scroll or pinch to zoom, point at a residue for its values.');
+  const sessions = info.views.filter((v) => v.session);
+  if (sessions.length) {
+    o.foot.append(' PyMOL session: ');
+    sessions.forEach((v, i) => { const a = ne3dEl('a', null, v.session.split('/').pop()); a.href = 'structures/' + v.session; a.setAttribute('download', ''); if (i) o.foot.append(', '); o.foot.append(a); });
+    o.foot.append('.');
+  }
+  select(opts[0]);
+  if (cluster) viewer.zoomTo(cluster); else viewer.zoomTo();
+  viewer.render();
+}
+</script>
+<script>dash._load();</script>
+</main></body></html>
