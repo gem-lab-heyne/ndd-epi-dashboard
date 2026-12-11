@@ -861,7 +861,7 @@ function ne3dBuild(o) {
   sphereBox.append(sphereOn, ` ${NBHD_RADIUS} Å neighbourhood`);
   const drawSphere = () => {
     viewer.removeAllShapes();
-    if (centreAtom && sphereOn.checked) viewer.addSphere({ center: { x: centreAtom.x, y: centreAtom.y, z: centreAtom.z }, radius: NBHD_RADIUS, color: '#E9B1F2', opacity: 0.25 });
+    if (centreAtom && sphereOn.checked) viewer.addSphere({ center: { x: centreAtom.x, y: centreAtom.y, z: centreAtom.z }, radius: NBHD_RADIUS, color: '#E9B1F2', opacity: 0.4 });
     viewer.render();
   };
   if (centreAtom) { o.bClu.parentNode.prepend(sphereBox); sphereOn.addEventListener('change', drawSphere); }
