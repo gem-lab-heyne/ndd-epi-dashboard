@@ -852,7 +852,21 @@ function ne3dBuild(o) {
     b.addEventListener('click', () => select(opt));
     o.seg.append(b);
   }
-  const cluster = dnvs.length ? { resi: (() => { const lo = Math.min(...dnvs.map((d) => d.resi)) - 12, hi = Math.max(...dnvs.map((d) => d.resi)) + 12; return lo + '-' + hi; })() } : null;
+  // 3DNT neighbourhood: a faint 15 Å sphere around the CA of the cluster centre residue.
+  const NBHD_RADIUS = 15;
+  const grow = (dash.data('genes').data || []).find((r) => r.Gene === o.gene && r['Variant type'] === 'Missense');
+  const centreAtom = grow && typeof grow['Cluster centre (residue)'] === 'number' ? ca.get(Math.round(grow['Cluster centre (residue)'])) : null;
+  const sphereBox = ne3dEl('label', 'ne-check');
+  const sphereOn = ne3dEl('input'); sphereOn.type = 'checkbox'; sphereOn.checked = true;
+  sphereBox.append(sphereOn, ` ${NBHD_RADIUS} Å neighbourhood`);
+  const drawSphere = () => {
+    viewer.removeAllShapes();
+    if (centreAtom && sphereOn.checked) viewer.addSphere({ center: { x: centreAtom.x, y: centreAtom.y, z: centreAtom.z }, radius: NBHD_RADIUS, color: '#8a8a8a', opacity: 0.14 });
+    viewer.render();
+  };
+  if (centreAtom) { o.bClu.parentNode.prepend(sphereBox); sphereOn.addEventListener('change', drawSphere); }
+  const cluster = centreAtom ? { within: { distance: NBHD_RADIUS, sel: { resi: centreAtom.resi, atom: 'CA' } } }
+    : dnvs.length ? { resi: (() => { const lo = Math.min(...dnvs.map((d) => d.resi)) - 12, hi = Math.max(...dnvs.map((d) => d.resi)) + 12; return lo + '-' + hi; })() } : null;
   o.bClu.hidden = !cluster;
   o.bClu.addEventListener('click', () => { viewer.zoomTo(cluster, 500); });
   o.bAll.addEventListener('click', () => { viewer.zoomTo({}, 500); });
@@ -880,6 +894,7 @@ function ne3dBuild(o) {
     }
   }
   o.foot.append('Drag to rotate, scroll or pinch to zoom, point at a residue for its values.');
+  if (centreAtom) o.foot.append(` Grey sphere: the ${NBHD_RADIUS} Å 3DNT neighbourhood around ${name(centreAtom)} (the cluster centre).`);
   const sessions = info.views.filter((v) => v.session);
   if (sessions.length) {
     o.foot.append(' PyMOL session: ');
@@ -888,7 +903,7 @@ function ne3dBuild(o) {
   }
   select(opts[0]);
   if (cluster) viewer.zoomTo(cluster); else viewer.zoomTo();
-  viewer.render();
+  drawSphere();
 }
 </script>
 <script>dash._load();</script>
